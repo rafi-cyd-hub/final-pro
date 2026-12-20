@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import tempfile
+import threading
 from pathlib import Path
 from datetime import datetime
 
@@ -23,6 +24,13 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image
+
+try:
+    import av
+    from streamlit_webrtc import webrtc_streamer, WebRtcMode
+    WEBRTC_AVAILABLE = True
+except ImportError:
+    WEBRTC_AVAILABLE = False
 
 import config
 from config import SafetyStatus, STATUS_COLORS
@@ -632,11 +640,15 @@ elif "Live AI Monitoring" in selected_module:
         os.environ.get(var)
         for var in ("RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID", "RAILWAY_PUBLIC_DOMAIN", "STREAMLIT_SHARING_MODE")
     )
-    source_options = ["Browser Camera (Cloud / Remote)", "Local USB Webcam (OpenCV)"]
-    default_source_idx = 0 if is_cloud_env else 1
+    source_options = [
+        "Browser Auto-Scan (Live Stream)",
+        "Browser Snapshot (Take Photo)",
+        "Local USB Webcam (OpenCV)",
+    ]
+    default_source_idx = 0 if (is_cloud_env and WEBRTC_AVAILABLE) else (1 if is_cloud_env else 2)
 
     # Clean Toolbar Controls
-    ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([1.6, 1.2, 1.4, 1.8])
+    ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([1.7, 1.2, 1.3, 1.8])
 
     with ctrl1:
         cam_source = st.selectbox(
@@ -647,7 +659,9 @@ elif "Live AI Monitoring" in selected_module:
             label_visibility="collapsed"
         )
 
-    is_browser_mode = cam_source == "Browser Camera (Cloud / Remote)"
+    is_webrtc_mode = cam_source == "Browser Auto-Scan (Live Stream)"
+    is_snapshot_mode = cam_source == "Browser Snapshot (Take Photo)"
+    is_browser_mode = is_webrtc_mode or is_snapshot_mode
 
     with ctrl2:
         run_camera = False if is_browser_mode else st.toggle("Start Camera Stream", value=False, key="camera_toggle_btn")
@@ -669,8 +683,10 @@ elif "Live AI Monitoring" in selected_module:
             capture_btn = st.button("Capture Snapshot", use_container_width=True)
 
     with ctrl4:
-        if is_browser_mode:
-            status_txt = "<strong style='color:#2E7D32;'>● BROWSER CAMERA READY</strong>"
+        if is_webrtc_mode:
+            status_txt = "<strong style='color:#2E7D32;'>● AUTO-SCAN READY</strong>"
+        elif is_snapshot_mode:
+            status_txt = "<strong style='color:#2E7D32;'>● SNAPSHOT READY</strong>"
         else:
             status_txt = f"<strong style='color:{'#2E7D32' if run_camera else '#6B736B'};'>{'● STREAMING LIVE' if run_camera else '○ CAMERA STANDBY'}</strong>"
         st.markdown(
@@ -779,8 +795,64 @@ elif "Live AI Monitoring" in selected_module:
         st.markdown("##### Live Personnel & Status")
         status_placeholder = st.empty()
 
-    # Browser Camera Mode (Works on Railway / Cloud / HTTPS)
-    if is_browser_mode:
+    # Browser Auto-Scan Mode (Continuous live WebRTC stream - no manual Take Photo clicks)
+    if is_webrtc_mode:
+        if not WEBRTC_AVAILABLE:
+            st.error("`streamlit-webrtc` is not installed. Switch to **Browser Snapshot (Take Photo)** or install `streamlit-webrtc`.")
+        else:
+            @st.cache_resource
+            def _get_webrtc_shared_state():
+                return {"lock": threading.Lock(), "evaluations": [], "dets": {}}
+
+            webrtc_state = _get_webrtc_shared_state()
+            log_flag = bool(save_browser_audit)
+            frame_timing = {"last_t": time.time(), "fps": 15.0}
+
+            def _webrtc_video_callback(frame):
+                img = frame.to_ndarray(format="bgr24")
+                now_t = time.time()
+                dt = max(1e-3, now_t - frame_timing["last_t"])
+                frame_timing["fps"] = 0.8 * frame_timing["fps"] + 0.2 * (1.0 / dt)
+                frame_timing["last_t"] = now_t
+
+                annotated, evals, dets = _evaluate_and_annotate(
+                    img,
+                    fps_val=frame_timing["fps"],
+                    log_records=log_flag,
+                )
+                with webrtc_state["lock"]:
+                    webrtc_state["evaluations"] = evals
+                    webrtc_state["dets"] = dets
+                return av.VideoFrame.from_ndarray(annotated, format="bgr24")
+
+            with video_col:
+                ctx = webrtc_streamer(
+                    key="safevision-auto-scan",
+                    mode=WebRtcMode.SENDRECV,
+                    rtc_configuration={
+                        "iceServers": [
+                            {"urls": ["stun:stun.l.google.com:19302"]},
+                            {"urls": ["stun:stun1.l.google.com:19302"]},
+                        ]
+                    },
+                    media_stream_constraints={"video": True, "audio": False},
+                    video_frame_callback=_webrtc_video_callback,
+                    async_processing=True,
+                )
+
+            with status_col:
+                if ctx.state.playing:
+                    st.success("Live auto-scan active: faces & PPE are verified automatically on every frame.")
+                    st.button("Refresh Status Cards", use_container_width=True, key="refresh_webrtc_cards")
+                    with webrtc_state["lock"]:
+                        latest_evals = list(webrtc_state["evaluations"])
+                        latest_dets = dict(webrtc_state["dets"])
+                    _render_live_status_cards(status_placeholder, latest_evals, latest_dets)
+                else:
+                    status_placeholder.info("Click **START** on the camera player to begin automatic continuous face & PPE scanning.")
+
+    # Browser Snapshot Mode (Manual Take Photo fallback)
+    elif is_snapshot_mode:
         with video_col:
             browser_snap = st.camera_input("Browser Webcam Scanner (Allow camera permission when prompted)", key="live_browser_cam")
 
@@ -794,7 +866,7 @@ elif "Live AI Monitoring" in selected_module:
             else:
                 st.error("Unable to decode browser camera frame.")
         else:
-            status_placeholder.info("Allow browser camera access and click **Take Photo** to run real-time PPE & facial verification.")
+            status_placeholder.info("Allow browser camera access and click **Take Photo** to run PPE & facial verification.")
 
     # Local USB Camera Capture Streaming Loop
     elif run_camera:
