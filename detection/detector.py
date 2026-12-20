@@ -48,19 +48,21 @@ class SafetyDetector:
         self.classes = config.CLASSES
 
         # Initialize high-speed facial scanner with robust multi-tier path resolution
-        cascade_path = None
-        local_model = Path(__file__).resolve().parent.parent / "models" / "haarcascade_frontalface_default.xml"
-        if local_model.exists():
-            cascade_path = str(local_model)
-        elif hasattr(cv2, "data") and hasattr(cv2.data, "haarcascades") and cv2.data.haarcascades:
-            cand = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-            if os.path.exists(cand):
-                cascade_path = cand
+        self.face_cascade = None
+        if hasattr(cv2, "CascadeClassifier"):
+            cascade_path = None
+            local_model = Path(__file__).resolve().parent.parent / "models" / "haarcascade_frontalface_default.xml"
+            if local_model.exists():
+                cascade_path = str(local_model)
+            elif hasattr(cv2, "data") and hasattr(cv2.data, "haarcascades") and cv2.data.haarcascades:
+                cand = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+                if os.path.exists(cand):
+                    cascade_path = cand
 
-        if cascade_path and os.path.exists(cascade_path):
-            self.face_cascade = cv2.CascadeClassifier(cascade_path)
-        else:
-            self.face_cascade = cv2.CascadeClassifier()
+            if cascade_path and os.path.exists(cascade_path):
+                self.face_cascade = cv2.CascadeClassifier(cascade_path)
+            else:
+                self.face_cascade = cv2.CascadeClassifier()
 
         # Load weights
         self.load_model(model_path)
@@ -229,7 +231,12 @@ class SafetyDetector:
         # 3. Facial Scanning & Real-Time Identity Recognition
         faces: List[Dict[str, Any]] = []
         frame_h, frame_w = frame.shape[:2]
-        if self.face_cascade is not None and frame is not None and frame.size > 0:
+        if (
+            self.face_cascade is not None
+            and not self.face_cascade.empty()
+            and frame is not None
+            and frame.size > 0
+        ):
             try:
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 detected_faces = self.face_cascade.detectMultiScale(

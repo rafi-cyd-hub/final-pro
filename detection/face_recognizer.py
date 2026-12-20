@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 import config
+from detection.hog_utils import create_hog_descriptor, compute_normalized_hog
 from database.workers import (
     add_worker,
     get_all_workers_with_encodings,
@@ -24,7 +25,7 @@ class FaceRecognizer:
     def __init__(self, match_threshold: float = config.DEFAULT_FACE_MATCH_THRESHOLD):
         self.match_threshold = match_threshold
         # Standard HOG descriptor: 64x64 window, 16x16 block, 8x8 block stride, 8x8 cell, 9 histogram bins -> 1764 features
-        self.hog = cv2.HOGDescriptor((64, 64), (16, 16), (8, 8), (8, 8), 9)
+        self.hog = create_hog_descriptor()
         self.cached_workers: List[Dict[str, Any]] = []
         self.last_reload = 0.0
         self.reload_workers()
@@ -62,14 +63,8 @@ class FaceRecognizer:
             clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
             norm_gray = clahe.apply(gray)
 
-            # 4. Compute HOG gradient descriptor
-            desc = self.hog.compute(norm_gray).flatten().astype(np.float32)
-
-            # 5. L2 unit vector normalization
-            norm = np.linalg.norm(desc)
-            if norm > 1e-6:
-                return desc / norm
-            return None
+            # 4-5. Compute L2-normalized HOG gradient descriptor (with OpenCV 5 fallback)
+            return compute_normalized_hog(norm_gray, hog=self.hog)
         except Exception:
             return None
 

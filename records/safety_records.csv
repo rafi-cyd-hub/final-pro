@@ -1,4 +1,6 @@
 id,record_id,worker_id,date,time,timestamp,helmet_status,safety_shoe_status,overall_status,confidence,violation_details,head_visible,feet_visible,worker_name
+39,REC-20261220090426-WORKER001-885,Worker 001,2026-12-20,09:04:26,2026-12-20T09:04:26.885841,MISSING,UNCLEAR,UNKNOWN,1.0,UNKNOWN: Feet partially out of bottom camera frame,1,0,Mahammad Rafi
+38,REC-20261220090425-WORKER002-982,Worker 002,2026-12-20,09:04:25,2026-12-20T09:04:25.982553,MISSING,UNCLEAR,UNKNOWN,1.0,UNKNOWN: Feet partially out of bottom camera frame,1,0,Mahammad Rafi
 37,REC-20261114112306-WORKER001-871,Worker 001,2026-11-14,11:23:06,2026-11-14T11:23:06.871098,MISSING,UNCLEAR,UNKNOWN,1.0,UNKNOWN: Feet partially out of bottom camera frame,1,0,Mahammad Rafi
 36,REC-20261114112257-WORKER003-991,Worker 003,2026-11-14,11:22:57,2026-11-14T11:22:57.991915,MISSING,UNCLEAR,UNKNOWN,1.0,UNKNOWN: Feet partially out of bottom camera frame,1,0,Mahammad Rafi
 35,REC-20261114112246-WORKER001-438,Worker 001,2026-11-14,11:22:46,2026-11-14T11:22:46.438604,MISSING,UNCLEAR,UNKNOWN,1.0,UNKNOWN: Feet partially out of bottom camera frame,1,0,Mahammad Rafi

@@ -12,6 +12,7 @@ import numpy as np
 import cv2
 
 import config
+from detection.hog_utils import create_hog_descriptor, compute_normalized_hog
 from .db import get_connection
 
 
@@ -125,7 +126,7 @@ def seed_initial_workers_if_empty() -> None:
     ]
 
     # Pre-generate sample profile avatar images
-    hog = cv2.HOGDescriptor((64, 64), (16, 16), (8, 8), (8, 8), 9)
+    hog = create_hog_descriptor()
 
     for wid, name, role, dept in demo_workers:
         # Create a stylized avatar image
@@ -144,9 +145,9 @@ def seed_initial_workers_if_empty() -> None:
         # Compute facial encoding
         gray = cv2.cvtColor(cv2.resize(avatar, (64, 64)), cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
-        desc = hog.compute(gray).flatten()
-        norm = np.linalg.norm(desc)
-        vec = desc / norm if norm > 0 else desc
+        vec = compute_normalized_hog(gray, hog=hog, min_norm=0.0)
+        if vec is None:
+            vec = np.zeros(1764, dtype=np.float32)
         enc_bytes = vec.tobytes()
 
         add_worker(
