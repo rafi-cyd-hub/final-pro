@@ -628,31 +628,147 @@ if "Executive Dashboard" in selected_module:
 # PAGE 2: LIVE AI MONITORING
 # =============================================================================
 elif "Live AI Monitoring" in selected_module:
+    is_cloud_env = any(
+        os.environ.get(var)
+        for var in ("RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID", "RAILWAY_PUBLIC_DOMAIN", "STREAMLIT_SHARING_MODE")
+    )
+    source_options = ["Browser Camera (Cloud / Remote)", "Local USB Webcam (OpenCV)"]
+    default_source_idx = 0 if is_cloud_env else 1
+
     # Clean Toolbar Controls
-    ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([1.3, 1.3, 1.5, 1.9])
+    ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([1.6, 1.2, 1.4, 1.8])
 
     with ctrl1:
-        run_camera = st.toggle("Start Camera Stream", value=False, key="camera_toggle_btn")
-
-    with ctrl2:
-        capture_btn = st.button("Capture Snapshot", use_container_width=True)
-
-    with ctrl3:
-        cam_index = st.selectbox(
-            "Camera Device",
-            options=[0, 1, 2],
-            format_func=lambda x: f"Webcam Device {x}",
-            index=int(get_setting("camera_index", "0")),
+        cam_source = st.selectbox(
+            "Camera Source",
+            options=source_options,
+            index=default_source_idx,
+            key="camera_source_mode",
             label_visibility="collapsed"
         )
 
+    is_browser_mode = cam_source == "Browser Camera (Cloud / Remote)"
+
+    with ctrl2:
+        run_camera = False if is_browser_mode else st.toggle("Start Camera Stream", value=False, key="camera_toggle_btn")
+
+    with ctrl3:
+        if is_browser_mode:
+            save_browser_audit = st.checkbox("Auto-Log Audit", value=True, key="browser_cam_autolog")
+            cam_index = int(get_setting("camera_index", "0"))
+            capture_btn = False
+        else:
+            save_browser_audit = False
+            cam_index = st.selectbox(
+                "Camera Device",
+                options=[0, 1, 2],
+                format_func=lambda x: f"Webcam Device {x}",
+                index=int(get_setting("camera_index", "0")),
+                label_visibility="collapsed"
+            )
+            capture_btn = st.button("Capture Snapshot", use_container_width=True)
+
     with ctrl4:
+        if is_browser_mode:
+            status_txt = "<strong style='color:#2E7D32;'>● BROWSER CAMERA READY</strong>"
+        else:
+            status_txt = f"<strong style='color:{'#2E7D32' if run_camera else '#6B736B'};'>{'● STREAMING LIVE' if run_camera else '○ CAMERA STANDBY'}</strong>"
         st.markdown(
-            f"<div style='padding-top:0.4rem; font-size:0.86rem; color:#2C332C;'>Stream Status: <strong style='color:{'#2E7D32' if run_camera else '#6B736B'};'>{'● STREAMING LIVE' if run_camera else '○ CAMERA STANDBY'}</strong></div>",
+            f"<div style='padding-top:0.4rem; font-size:0.86rem; color:#2C332C;'>Stream Status: {status_txt}</div>",
             unsafe_allow_html=True
         )
 
     st.markdown("---")
+
+    def _evaluate_and_annotate(frame_bgr: np.ndarray, fps_val: float, log_records: bool):
+        fh, fw = frame_bgr.shape[:2]
+        dets = detector.detect(frame_bgr, face_recognizer=face_recognizer)
+        tracked = tracker.update(dets["persons"])
+        evaluations = []
+        for p in tracked:
+            wid = p["worker_id"]
+            raw_id = p["raw_id"]
+            evaluation = verifier.evaluate_worker(
+                worker_id=wid,
+                person_box=p["bbox"],
+                person_confidence=p["confidence"],
+                helmet_boxes=dets["helmets"],
+                cap_boxes=dets["caps"],
+                shoe_boxes=dets["shoes"],
+                frame_width=fw,
+                frame_height=fh,
+                face_box=p.get("face_box"),
+                faces=dets.get("faces", []),
+                worker_name=p.get("worker_name", wid),
+                role=p.get("role", "Technician"),
+                department=p.get("department", "Mechanical Lab"),
+                is_recognized=p.get("is_recognized", False)
+            )
+            if log_records:
+                should_record, _ = tracker.should_record(
+                    raw_id=raw_id,
+                    status=evaluation["status"],
+                    stability_score=evaluation["stability_score"],
+                    frames_seen=evaluation["frames_analyzed"]
+                )
+                if should_record:
+                    add_safety_record(
+                        worker_id=wid,
+                        helmet_status=evaluation["helmet_status"],
+                        safety_shoe_status=evaluation["safety_shoe_status"],
+                        overall_status=evaluation["status"],
+                        confidence=evaluation["stability_score"],
+                        violation_details=evaluation["details"],
+                        head_visible=evaluation["head_visible"],
+                        feet_visible=evaluation["feet_visible"],
+                        worker_name=evaluation.get("worker_name", wid)
+                    )
+            evaluations.append(evaluation)
+
+        annotated = annotate_frame(
+            frame_bgr,
+            evaluations,
+            fps=fps_val,
+            faces=dets.get("faces", [])
+        )
+        return annotated, evaluations, dets
+
+    def _render_live_status_cards(container_placeholder, evaluations, dets):
+        with container_placeholder.container():
+            if evaluations:
+                for ev in evaluations:
+                    color_box = STATUS_COLORS[ev["status"]]
+                    pill_class = "status-pill-safe" if ev["status"] == "SAFE" else ("status-pill-alert" if ev["status"] == "NOT_SAFE" else "status-pill-warn")
+                    w_display_name = ev.get("worker_name", ev["worker_id"])
+                    is_recognized_person = ev.get("is_recognized", False)
+
+                    st.markdown(f"""
+                        <div class="app-card" style="border-left:3px solid {color_box} !important; padding:0.9rem; margin-bottom:0.65rem;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.3rem;">
+                                <strong style="color:#2C332C; font-size:0.98rem; font-weight:750;">{w_display_name}</strong>
+                                <span class="{pill_class}">{ev['status']}</span>
+                            </div>
+                            <div style="margin-bottom:0.35rem;">
+                                {'<span class="status-pill-safe">Verified Staff • ' + ev.get("role", "Staff") + '</span>' if is_recognized_person else '<span class="status-pill-alert">Unregistered Visitor</span>'}
+                            </div>
+                            <div style="font-size:0.78rem; color:#2C332C; font-weight:600; margin-top:0.25rem;">
+                                Helmet: <strong style="color:{'#2E7D32' if ev['helmet_status']=='WORN' else '#C66B48'};">{ev['helmet_status']}</strong> • Footwear: <strong style="color:{'#2E7D32' if ev['safety_shoe_status']=='WORN' else ('#C88F35' if ev['safety_shoe_status']=='UNCLEAR' else '#C66B48')};">{ev['safety_shoe_status']}</strong>
+                            </div>
+                            <div style="font-size:0.75rem; color:#6B736B; margin-top:0.25rem;">
+                                {ev['details']}
+                            </div>
+                        </div>
+                    """, unsafe_allow_html=True)
+            else:
+                if dets.get("faces"):
+                    st.markdown(f"""
+                        <div class="app-card border-accent-alert" style="padding:0.85rem;">
+                            <div style="color:#C66B48; font-weight:750; font-size:0.88rem;">{len(dets['faces'])} Face(s) Detected</div>
+                            <div style="font-size:0.78rem; color:#6B736B; margin-top:2px;">Comparing biometrics with registered directory...</div>
+                        </div>
+                    """, unsafe_allow_html=True)
+                else:
+                    st.info("No active personnel detected in current camera frame.")
 
     video_col, status_col = st.columns([2.2, 1.1])
 
@@ -663,15 +779,32 @@ elif "Live AI Monitoring" in selected_module:
         st.markdown("##### Live Personnel & Status")
         status_placeholder = st.empty()
 
-    # Camera Capture Streaming Loop
-    if run_camera:
+    # Browser Camera Mode (Works on Railway / Cloud / HTTPS)
+    if is_browser_mode:
+        with video_col:
+            browser_snap = st.camera_input("Browser Webcam Scanner (Allow camera permission when prompted)", key="live_browser_cam")
+
+        if browser_snap is not None:
+            file_bytes = np.asarray(bytearray(browser_snap.read()), dtype=np.uint8)
+            frame = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+            if frame is not None:
+                annotated, evaluations, dets = _evaluate_and_annotate(frame, fps_val=30.0, log_records=save_browser_audit)
+                video_placeholder.image(cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), channels="RGB", use_container_width=True)
+                _render_live_status_cards(status_placeholder, evaluations, dets)
+            else:
+                st.error("Unable to decode browser camera frame.")
+        else:
+            status_placeholder.info("Allow browser camera access and click **Take Photo** to run real-time PPE & facial verification.")
+
+    # Local USB Camera Capture Streaming Loop
+    elif run_camera:
         cap = cv2.VideoCapture(cam_index, cv2.CAP_DSHOW)
         if not cap or not cap.isOpened():
             cap = cv2.VideoCapture(cam_index)
 
         if not cap.isOpened():
-            st.error(f"Unable to access local camera device index {cam_index}.")
-            st.info("💡 **Cloud / Remote Notice**: Cloud hosting environments (Streamlit Cloud, Docker, VPS) do not have direct access to local USB webcams. To test detection remotely, use the **Static Image Inspection** section below.")
+            st.warning(f"Local USB camera device index {cam_index} is not accessible on this host.")
+            st.info("💡 **Cloud / Remote Tip**: Switch **Camera Source** above to **Browser Camera (Cloud / Remote)** to use your device's webcam directly in the browser, or use **Static Image Inspection** below.")
         else:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -687,64 +820,6 @@ elif "Live AI Monitoring" in selected_module:
                         st.warning("Frame acquisition interrupted.")
                         break
 
-                    h, w = frame.shape[:2]
-
-                    # 1. AI Object Detection & Real-Time Face Recognition
-                    dets = detector.detect(frame, face_recognizer=face_recognizer)
-
-                    # 2. Worker Multi-Person Tracking
-                    tracked = tracker.update(dets["persons"])
-
-                    # 3. Spatial Safety Verification
-                    evaluations = []
-                    for p in tracked:
-                        wid = p["worker_id"]
-                        raw_id = p["raw_id"]
-                        w_name = p.get("worker_name", wid)
-                        w_role = p.get("role", "Technician")
-                        w_dept = p.get("department", "Mechanical Lab")
-                        is_rec = p.get("is_recognized", False)
-
-                        evaluation = verifier.evaluate_worker(
-                            worker_id=wid,
-                            person_box=p["bbox"],
-                            person_confidence=p["confidence"],
-                            helmet_boxes=dets["helmets"],
-                            cap_boxes=dets["caps"],
-                            shoe_boxes=dets["shoes"],
-                            frame_width=w,
-                            frame_height=h,
-                            face_box=p.get("face_box"),
-                            faces=dets.get("faces", []),
-                            worker_name=w_name,
-                            role=w_role,
-                            department=w_dept,
-                            is_recognized=is_rec
-                        )
-
-                        should_record, reason = tracker.should_record(
-                            raw_id=raw_id,
-                            status=evaluation["status"],
-                            stability_score=evaluation["stability_score"],
-                            frames_seen=evaluation["frames_analyzed"]
-                        )
-
-                        if should_record:
-                            add_safety_record(
-                                worker_id=wid,
-                                helmet_status=evaluation["helmet_status"],
-                                safety_shoe_status=evaluation["safety_shoe_status"],
-                                overall_status=evaluation["status"],
-                                confidence=evaluation["stability_score"],
-                                violation_details=evaluation["details"],
-                                head_visible=evaluation["head_visible"],
-                                feet_visible=evaluation["feet_visible"],
-                                worker_name=evaluation.get("worker_name", wid)
-                            )
-
-                        evaluations.append(evaluation)
-
-                    # 4. Render Annotations
                     frame_count += 1
                     now_t = time.time()
                     if now_t - fps_timer >= 1.0:
@@ -752,52 +827,10 @@ elif "Live AI Monitoring" in selected_module:
                         frame_count = 0
                         fps_timer = now_t
 
-                    annotated = annotate_frame(
-                        frame,
-                        evaluations,
-                        fps=live_fps,
-                        faces=dets.get("faces", [])
-                    )
-
+                    annotated, evaluations, dets = _evaluate_and_annotate(frame, fps_val=live_fps, log_records=True)
                     frame_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
                     video_placeholder.image(frame_rgb, channels="RGB", use_container_width=True)
-
-                    # Update Status Panel with Human Enterprise Cards
-                    with status_placeholder.container():
-                        if evaluations:
-                            for ev in evaluations:
-                                color_box = STATUS_COLORS[ev["status"]]
-                                pill_class = "status-pill-safe" if ev["status"] == "SAFE" else ("status-pill-alert" if ev["status"] == "NOT_SAFE" else "status-pill-warn")
-                                w_display_name = ev.get("worker_name", ev["worker_id"])
-                                is_recognized_person = ev.get("is_recognized", False)
-
-                                st.markdown(f"""
-                                    <div class="app-card" style="border-left:3px solid {color_box} !important; padding:0.9rem; margin-bottom:0.65rem;">
-                                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.3rem;">
-                                            <strong style="color:#2C332C; font-size:0.98rem; font-weight:750;">{w_display_name}</strong>
-                                            <span class="{pill_class}">{ev['status']}</span>
-                                        </div>
-                                        <div style="margin-bottom:0.35rem;">
-                                            {'<span class="status-pill-safe">Verified Staff • ' + ev.get("role", "Staff") + '</span>' if is_recognized_person else '<span class="status-pill-alert">Unregistered Visitor</span>'}
-                                        </div>
-                                        <div style="font-size:0.78rem; color:#2C332C; font-weight:600; margin-top:0.25rem;">
-                                            Helmet: <strong style="color:{'#2E7D32' if ev['helmet_status']=='WORN' else '#C66B48'};">{ev['helmet_status']}</strong> • Footwear: <strong style="color:{'#2E7D32' if ev['safety_shoe_status']=='WORN' else ('#C88F35' if ev['safety_shoe_status']=='UNCLEAR' else '#C66B48')};">{ev['safety_shoe_status']}</strong>
-                                        </div>
-                                        <div style="font-size:0.75rem; color:#6B736B; margin-top:0.25rem;">
-                                            {ev['details']}
-                                        </div>
-                                    </div>
-                                """, unsafe_allow_html=True)
-                        else:
-                            if dets.get("faces"):
-                                st.markdown(f"""
-                                    <div class="app-card border-accent-alert" style="padding:0.85rem;">
-                                        <div style="color:#C66B48; font-weight:750; font-size:0.88rem;">{len(dets['faces'])} Face(s) Detected</div>
-                                        <div style="font-size:0.78rem; color:#6B736B; margin-top:2px;">Comparing biometrics with registered directory...</div>
-                                    </div>
-                                """, unsafe_allow_html=True)
-                            else:
-                                st.info("No active personnel detected in current camera frame.")
+                    _render_live_status_cards(status_placeholder, evaluations, dets)
 
                     if capture_btn:
                         cap_path = config.RECORDS_DIR / f"capture_{int(time.time())}.jpg"
